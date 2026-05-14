@@ -25,8 +25,20 @@ from .arxiv import (
     fetch_arxiv_paper_markdown,
     parse_arxiv_url,
 )
-from ..scrape.universal_html import load_url_as_markdown
 from ..utils.diagnostics import Diagnostics
+
+
+def _lazy_load_url_as_markdown():
+    """
+    Defer importing the universal HTML loader until the first call.
+
+    The loader pulls in trafilatura → lxml → babel → dateparser, which together
+    add ~50 MB of resident memory and a noticeable startup delay. URLs that match
+    a specialized handler (StackExchange, GitHub, Wikipedia, arXiv) never need
+    this chain, so we keep it out of the import graph until proven necessary.
+    """
+    from ..scrape.universal_html import load_url_as_markdown
+    return load_url_as_markdown
 
 
 async def resolve_page_content_markdown(
@@ -82,7 +94,7 @@ async def resolve_page_content_markdown(
                     {"handler": "github_issue"},
                 )
             # Prefer falling back to HTML loader for resilience (e.g., missing token, rate-limit).
-            fallback = await load_url_as_markdown(url, diagnostics=diagnostics)
+            fallback = await _lazy_load_url_as_markdown()(url, diagnostics=diagnostics)
             if fallback is not None:
                 return fallback
             return f"_Failed to retrieve GitHub Issue content._\n\nSource: {url}\n"
@@ -103,7 +115,7 @@ async def resolve_page_content_markdown(
                     "GitHub Discussion handler failed; falling back to HTML",
                     {"handler": "github_discussion"},
                 )
-            fallback = await load_url_as_markdown(url, diagnostics=diagnostics)
+            fallback = await _lazy_load_url_as_markdown()(url, diagnostics=diagnostics)
             if fallback is not None:
                 return fallback
             return f"_Failed to retrieve GitHub Discussion content._\n\nSource: {url}\n"
@@ -124,7 +136,7 @@ async def resolve_page_content_markdown(
                     "Wikipedia handler failed; falling back to HTML",
                     {"handler": "wikipedia"},
                 )
-            fallback = await load_url_as_markdown(url, diagnostics=diagnostics)
+            fallback = await _lazy_load_url_as_markdown()(url, diagnostics=diagnostics)
             if fallback is not None:
                 return fallback
             return f"_Failed to retrieve Wikipedia content._\n\nSource: {url}\n"
@@ -151,4 +163,4 @@ async def resolve_page_content_markdown(
 
     if diagnostics:
         diagnostics.emit("resolver.route", "Falling back to universal HTML", {"handler": "universal_html"})
-    return await load_url_as_markdown(url, diagnostics=diagnostics)
+    return await _lazy_load_url_as_markdown()(url, diagnostics=diagnostics)

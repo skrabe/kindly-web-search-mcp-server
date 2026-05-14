@@ -439,7 +439,7 @@ async def get_content(url: str) -> dict:
             "KINDLY_TOOL_TOTAL_TIMEOUT_MAX_SECONDS": os.environ.get(
                 "KINDLY_TOOL_TOTAL_TIMEOUT_MAX_SECONDS", ""
             ),
-            "KINDLY_BROWSER_EXECUTABLE_PATH": os.environ.get("KINDLY_BROWSER_EXECUTABLE_PATH", ""),
+            "KINDLY_LIGHTPANDA_PATH": os.environ.get("KINDLY_LIGHTPANDA_PATH", ""),
         }
         diag.emit(
             "get_content.start",

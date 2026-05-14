@@ -17,7 +17,7 @@ class TestContentResolverUniversalFallback(unittest.IsolatedAsyncioTestCase):
             "kindly_web_search_mcp_server.content.resolver.parse_stackexchange_url",
             side_effect=StackExchangeError("nope"),
         ), patch(
-            "kindly_web_search_mcp_server.content.resolver.load_url_as_markdown",
+            "kindly_web_search_mcp_server.scrape.universal_html.load_url_as_markdown",
             new_callable=AsyncMock,
         ) as mock_universal:
             mock_universal.return_value = "# Page\n\nHello"
@@ -74,7 +74,7 @@ class TestContentResolverUniversalFallback(unittest.IsolatedAsyncioTestCase):
             new_callable=AsyncMock,
             side_effect=Exception("boom"),
         ), patch(
-            "kindly_web_search_mcp_server.content.resolver.load_url_as_markdown",
+            "kindly_web_search_mcp_server.scrape.universal_html.load_url_as_markdown",
             new_callable=AsyncMock,
         ) as mock_universal:
             mock_universal.return_value = "# Page\n\nFallback"
@@ -124,7 +124,7 @@ class TestContentResolverUniversalFallback(unittest.IsolatedAsyncioTestCase):
             new_callable=AsyncMock,
             side_effect=Exception("boom"),
         ), patch(
-            "kindly_web_search_mcp_server.content.resolver.load_url_as_markdown",
+            "kindly_web_search_mcp_server.scrape.universal_html.load_url_as_markdown",
             new_callable=AsyncMock,
         ) as mock_universal:
             mock_universal.return_value = "# Page\n\nFallback"
