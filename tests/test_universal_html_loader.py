@@ -29,7 +29,7 @@ class TestUniversalHtmlLoader(unittest.IsolatedAsyncioTestCase):
         html = "<html><body><main><h1>Title</h1><p>Hello world</p></main></body></html>"
 
         with patch(
-            "kindly_web_search_mcp_server.scrape.universal_html.fetch_html_via_nodriver",
+            "kindly_web_search_mcp_server.scrape.universal_html.fetch_html_via_lightpanda",
             new_callable=AsyncMock,
         ) as mock_fetch:
             mock_fetch.return_value = html
@@ -39,75 +39,94 @@ class TestUniversalHtmlLoader(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Title", out)
         self.assertIn("Hello world", out)
 
-    async def test_fetch_html_spawns_worker_subprocess(self) -> None:
-        from kindly_web_search_mcp_server.scrape.universal_html import fetch_html_via_nodriver
+    async def test_fetch_html_spawns_lightpanda_subprocess(self) -> None:
+        from kindly_web_search_mcp_server.scrape.universal_html import fetch_html_via_lightpanda
 
         class _FakeProc:
             returncode = 0
 
             async def communicate(self):
-                return b"<html><body><p>ok</p></body></html>", b"noisy but ignored"
+                return b"<html><body><p>ok</p></body></html>", b"some stderr"
 
         with patch(
-            "kindly_web_search_mcp_server.scrape.universal_html.asyncio.create_subprocess_exec",
-            new_callable=AsyncMock,
-        ) as mock_spawn:
-            mock_spawn.return_value = _FakeProc()
-            html = await fetch_html_via_nodriver("https://example.com")
-
-        self.assertIn("ok", html)
-        self.assertTrue(mock_spawn.called)
-        args, kwargs = mock_spawn.call_args
-        self.assertIn("-m", args)
-        self.assertIn("kindly_web_search_mcp_server.scrape.nodriver_worker", args)
-        self.assertIn("env", kwargs)
-        self.assertIn("PYTHONPATH", kwargs["env"])
-
-    async def test_fetch_html_passes_browser_executable_path_when_set(self) -> None:
-        from kindly_web_search_mcp_server.scrape.universal_html import fetch_html_via_nodriver
-
-        class _FakeProc:
-            returncode = 0
-
-            async def communicate(self):
-                return b"<html><body><p>ok</p></body></html>", b""
-
-        with patch.dict("os.environ", {"KINDLY_BROWSER_EXECUTABLE_PATH": "/usr/bin/chromium"}), patch(
-            "kindly_web_search_mcp_server.scrape.universal_html.asyncio.create_subprocess_exec",
-            new_callable=AsyncMock,
-        ) as mock_spawn:
-            mock_spawn.return_value = _FakeProc()
-            await fetch_html_via_nodriver("https://example.com")
-
-        args, _kwargs = mock_spawn.call_args
-        self.assertIn("--browser-executable-path", args)
-        self.assertIn("/usr/bin/chromium", args)
-
-    async def test_fetch_html_sets_no_proxy_for_loopback(self) -> None:
-        from kindly_web_search_mcp_server.scrape.universal_html import fetch_html_via_nodriver
-
-        class _FakeProc:
-            returncode = 0
-
-            async def communicate(self):
-                return b"<html><body><p>ok</p></body></html>", b""
-
-        with patch.dict(
-            "os.environ",
-            {"HTTP_PROXY": "http://proxy.invalid:8080"},
-            clear=False,
+            "kindly_web_search_mcp_server.scrape.universal_html._resolve_lightpanda_binary",
+            return_value="/usr/local/bin/lightpanda",
         ), patch(
             "kindly_web_search_mcp_server.scrape.universal_html.asyncio.create_subprocess_exec",
             new_callable=AsyncMock,
         ) as mock_spawn:
             mock_spawn.return_value = _FakeProc()
-            await fetch_html_via_nodriver("https://example.com")
+            html = await fetch_html_via_lightpanda("https://example.com")
 
-        _args, kwargs = mock_spawn.call_args
-        env = kwargs.get("env") or {}
-        no_proxy = (env.get("NO_PROXY") or env.get("no_proxy") or "").lower()
-        self.assertIn("localhost", no_proxy)
-        self.assertIn("127.0.0.1", no_proxy)
+        self.assertIn("ok", html)
+        self.assertTrue(mock_spawn.called)
+        args, _kwargs = mock_spawn.call_args
+        self.assertEqual(args[0], "/usr/local/bin/lightpanda")
+        self.assertIn("fetch", args)
+        self.assertIn("--dump", args)
+        self.assertIn("html", args)
+        self.assertIn("--user-agent", args)
+        self.assertIn("https://example.com", args)
+
+    async def test_fetch_html_uses_explicit_path_env(self) -> None:
+        from kindly_web_search_mcp_server.scrape.universal_html import fetch_html_via_lightpanda
+
+        class _FakeProc:
+            returncode = 0
+
+            async def communicate(self):
+                return b"<html></html>", b""
+
+        with patch.dict(
+            "os.environ",
+            {"KINDLY_LIGHTPANDA_PATH": "/usr/local/bin/lightpanda"},
+            clear=False,
+        ), patch(
+            "os.path.isfile", return_value=True
+        ), patch(
+            "kindly_web_search_mcp_server.scrape.universal_html.asyncio.create_subprocess_exec",
+            new_callable=AsyncMock,
+        ) as mock_spawn:
+            mock_spawn.return_value = _FakeProc()
+            await fetch_html_via_lightpanda("https://example.com")
+
+        args, _kwargs = mock_spawn.call_args
+        self.assertEqual(args[0], "/usr/local/bin/lightpanda")
+
+    async def test_fetch_html_raises_when_binary_missing(self) -> None:
+        from kindly_web_search_mcp_server.scrape.universal_html import fetch_html_via_lightpanda
+
+        with patch(
+            "kindly_web_search_mcp_server.scrape.universal_html._resolve_lightpanda_binary",
+            return_value=None,
+        ):
+            with self.assertRaises(RuntimeError) as ctx:
+                await fetch_html_via_lightpanda("https://example.com")
+
+        self.assertIn("lightpanda", str(ctx.exception).lower())
+
+    async def test_fetch_html_propagates_nonzero_exit(self) -> None:
+        from kindly_web_search_mcp_server.scrape.universal_html import fetch_html_via_lightpanda
+
+        class _FakeProc:
+            returncode = 2
+
+            async def communicate(self):
+                return b"", b"boom"
+
+        with patch(
+            "kindly_web_search_mcp_server.scrape.universal_html._resolve_lightpanda_binary",
+            return_value="/usr/local/bin/lightpanda",
+        ), patch(
+            "kindly_web_search_mcp_server.scrape.universal_html.asyncio.create_subprocess_exec",
+            new_callable=AsyncMock,
+        ) as mock_spawn:
+            mock_spawn.return_value = _FakeProc()
+            with self.assertRaises(RuntimeError) as ctx:
+                await fetch_html_via_lightpanda("https://example.com")
+
+        self.assertIn("exit=2", str(ctx.exception))
+        self.assertIn("boom", str(ctx.exception))
 
 
 if __name__ == "__main__":

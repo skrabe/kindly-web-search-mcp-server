@@ -14,15 +14,15 @@ TIMEOUT_URLS = [
 
 
 def _can_run_live_tests() -> bool:
-    return (
-        os.environ.get("KINDLY_RUN_LIVE_TESTS") == "1"
-        and os.environ.get("KINDLY_BROWSER_EXECUTABLE_PATH")
-    )
+    if os.environ.get("KINDLY_RUN_LIVE_TESTS") != "1":
+        return False
+    from kindly_web_search_mcp_server.scrape.universal_html import _resolve_lightpanda_binary
+    return _resolve_lightpanda_binary() is not None
 
 
 @pytest.mark.skipif(
     not _can_run_live_tests(),
-    reason="Live fetch tests require KINDLY_RUN_LIVE_TESTS=1 and KINDLY_BROWSER_EXECUTABLE_PATH",
+    reason="Live fetch tests require KINDLY_RUN_LIVE_TESTS=1 and lightpanda on PATH",
 )
 def test_get_content_timeout_urls(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("KINDLY_TOOL_TOTAL_TIMEOUT_SECONDS", "180")

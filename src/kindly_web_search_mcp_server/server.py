@@ -422,7 +422,7 @@ async def get_content(url: str) -> dict:
     Notes:
     - Uses the same content-resolution pipeline as `web_search`:
       - Specialized loaders for StackExchange, GitHub Issues, Wikipedia, and arXiv when applicable.
-      - Otherwise a universal HTML loader (headless Nodriver).
+      - Otherwise a universal HTML loader (lightpanda headless browser).
     - Some content types (including many PDFs) may be unsupported.
     - Content extraction is best-effort and may be truncated.
     - This tool is often called under a hard per-call deadline; resolution is bounded by

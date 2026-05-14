@@ -40,7 +40,7 @@ async def resolve_page_content_markdown(
     Stage 2: GitHub Issue API (GitHub GraphQL).
     Stage 3: Wikipedia API (MediaWiki Action API).
     Stage 4: arXiv (Atom API + PDF → Markdown).
-    Stage 5: Universal HTML loader fallback (headless Nodriver).
+    Stage 5: Universal HTML loader fallback (lightpanda headless browser).
     """
     if diagnostics:
         diagnostics.emit("resolver.start", "Resolving URL", {"url": url})

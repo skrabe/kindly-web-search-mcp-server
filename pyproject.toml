@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "kindly-web-search-mcp-server"
-version = "0.1.8"
-description = "MCP server: Serper web search + robust content retrieval."
+version = "0.2.0+lightpanda"
+description = "MCP server: Serper web search + robust content retrieval. Lightpanda fork (low-RAM headless browser)."
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
@@ -15,7 +15,6 @@ dependencies = [
     "beautifulsoup4",
     "markdownify",
     "trafilatura",
-    "nodriver",
     "PyMuPDF",
 ]
 
