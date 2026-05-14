@@ -205,6 +205,187 @@ def html_to_markdown(
     return markdown
 
 
+# --- Jina Reader fallback -----------------------------------------------------
+#
+# r.jina.ai is a free hosted reader service that runs scraping on Jina's own
+# infrastructure (their proxies, their TLS fingerprint, their JS renderer) and
+# returns clean Markdown. When lightpanda's local extraction is suspiciously
+# weak — short content, WAF/captcha markers, hard fetch error — we retry the
+# same URL through Jina and use whichever side gives more substantive content.
+#
+# Trade-offs: URLs are sent to a third party (similar to using Tavily for
+# search), +1–3 s latency per fallback, and we depend on a free service that
+# could change. The fallback is opt-out via KINDLY_JINA_FALLBACK_ENABLED=0.
+
+JINA_READER_URL_PREFIX = "https://r.jina.ai/"
+JINA_DEFAULT_TIMEOUT_SECONDS = 30.0
+JINA_MIN_USEFUL_LENGTH = 400
+_WAF_MARKERS = (
+    "you've been blocked",
+    "blocked by network",
+    "are you a human",
+    "verify you are human",
+    "captcha",
+    "cloudflare ray id",
+    "checking your browser",
+    "just a moment",
+    "access denied",
+)
+
+
+def _jina_fallback_enabled() -> bool:
+    raw = (os.environ.get("KINDLY_JINA_FALLBACK_ENABLED") or "").strip().lower()
+    if raw in ("0", "false", "no", "off"):
+        return False
+    return True
+
+
+def _resolve_jina_api_key() -> str | None:
+    raw = (os.environ.get("KINDLY_JINA_API_KEY") or "").strip()
+    return raw or None
+
+
+def _extraction_looks_weak(md: str | None) -> bool:
+    """
+    Heuristic: did local extraction probably fail to capture real content?
+
+    Used to decide whether to spend a Jina round-trip.
+    """
+    if not md:
+        return True
+    stripped = md.strip()
+    if not stripped:
+        return True
+    lowered = stripped.lower()
+    # Kindly's own failure placeholders.
+    if "_failed to retrieve page content" in lowered:
+        return True
+    if "_could not extract main content_" in lowered:
+        return True
+    # Very short extractions are almost always broken.
+    if len(stripped) < JINA_MIN_USEFUL_LENGTH:
+        return True
+    # WAF / anti-bot markers in shortish content (long pages may legitimately
+    # mention "captcha" in body text).
+    if len(stripped) < 2500:
+        for marker in _WAF_MARKERS:
+            if marker in lowered:
+                return True
+    return False
+
+
+async def _fetch_via_jina(
+    url: str,
+    *,
+    timeout_seconds: float,
+    diagnostics: Diagnostics | None,
+) -> str:
+    """
+    Fetch a URL's Markdown rendering via the r.jina.ai reader service.
+
+    Shells out to `curl` for the same TLS-fingerprint reasons as the Reddit
+    handler: Cloudflare flags Python's stdlib SSL, and curl is universally
+    available on Linux/macOS hosts.
+    """
+    if shutil.which("curl") is None:
+        raise RuntimeError(
+            "curl binary not found on PATH; required for the Jina fallback."
+        )
+
+    jina_url = JINA_READER_URL_PREFIX + url
+    api_key = _resolve_jina_api_key()
+    argv = [
+        "curl",
+        "--silent",
+        "--show-error",
+        "--location",
+        "--fail-with-body",
+        "--max-time",
+        str(int(timeout_seconds)),
+        "--user-agent",
+        "kindly-web-search-mcp-server/0.2 (+jina-fallback)",
+    ]
+    if api_key:
+        argv.extend(["--header", f"Authorization: Bearer {api_key}"])
+    argv.append(jina_url)
+
+    started = time.monotonic()
+    if diagnostics:
+        diagnostics.emit(
+            "jina.spawn",
+            "Launching Jina Reader fallback",
+            {
+                "url": url,
+                "jina_url": jina_url,
+                "has_api_key": bool(api_key),
+                "timeout_seconds": timeout_seconds,
+            },
+        )
+
+    proc = await asyncio.create_subprocess_exec(
+        *argv,
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        stdout, stderr = await asyncio.wait_for(
+            proc.communicate(), timeout=timeout_seconds + 5.0
+        )
+    except asyncio.TimeoutError:
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
+        with contextlib.suppress(Exception):
+            await proc.wait()
+        if diagnostics:
+            diagnostics.emit(
+                "jina.timeout",
+                "Jina Reader timed out",
+                {"timeout_seconds": timeout_seconds},
+            )
+        raise TimeoutError(f"Jina Reader timed out after {timeout_seconds:.1f}s")
+
+    elapsed_ms = int((time.monotonic() - started) * 1000)
+    if proc.returncode != 0:
+        err = (stderr or b"").decode("utf-8", errors="replace").strip()
+        if diagnostics:
+            diagnostics.emit(
+                "jina.exit",
+                "Jina Reader failed",
+                {"exit_code": proc.returncode, "elapsed_ms": elapsed_ms, "stderr_sample": err[:500]},
+            )
+        raise RuntimeError(f"Jina Reader failed (exit={proc.returncode}): {err or 'unknown error'}")
+
+    text = (stdout or b"").decode("utf-8", errors="replace")
+    if diagnostics:
+        diagnostics.emit(
+            "jina.done",
+            "Jina Reader completed",
+            {"elapsed_ms": elapsed_ms, "len": len(text)},
+        )
+    return text
+
+
+def _jina_response_is_useful(jina_md: str | None) -> bool:
+    if not jina_md:
+        return False
+    stripped = jina_md.strip()
+    if len(stripped) < JINA_MIN_USEFUL_LENGTH:
+        return False
+    # Jina prepends "Warning: Target URL returned error 4xx" when it failed too.
+    if "Target URL returned error 4" in stripped[:500]:
+        return False
+    return True
+
+
+def _format_jina_markdown(jina_md: str, *, source_url: str, max_chars: int) -> str:
+    """Trim Jina's response to kindly's size cap; preserve content otherwise."""
+    md = jina_md.strip()
+    if len(md) > max_chars:
+        md = md[:max_chars].rstrip() + "\n\n…(truncated)\n"
+    return md
+
+
 async def load_url_as_markdown(
     url: str,
     *,
@@ -213,7 +394,8 @@ async def load_url_as_markdown(
     diagnostics: Diagnostics | None = None,
 ) -> str | None:
     """
-    Universal fallback: fetch HTML via lightpanda and return Markdown.
+    Universal fallback: fetch HTML via lightpanda and return Markdown, with
+    an automatic retry through r.jina.ai when local extraction looks weak.
 
     Returns `None` for obvious non-HTML targets (e.g., PDFs).
     """
@@ -222,33 +404,78 @@ async def load_url_as_markdown(
             diagnostics.emit("content.skip", "Skipping probable PDF", {"url": url})
         return None
 
+    lightpanda_error: Exception | None = None
+    lightpanda_md: str | None = None
+
     try:
         html = await fetch_html_via_lightpanda(
             url, referer=referer, config=config, diagnostics=diagnostics
         )
     except Exception as exc:
-        detail = str(exc).strip()
-        if len(detail) > 400:
-            detail = detail[:400].rstrip() + "…"
-        suffix = f": {detail}" if detail else ""
+        lightpanda_error = exc
         if diagnostics:
+            detail = str(exc).strip()
+            if len(detail) > 400:
+                detail = detail[:400].rstrip() + "…"
             diagnostics.emit(
                 "content.error",
-                "Universal HTML loader failed",
+                "lightpanda fetch failed",
                 {"error": type(exc).__name__, "detail": detail},
             )
-        return f"_Failed to retrieve page content: {type(exc).__name__}{suffix}_\n\nSource: {url}\n"
+    else:
+        if html.lstrip().startswith("%PDF-"):
+            if diagnostics:
+                diagnostics.emit("content.skip", "HTML looked like PDF", {"url": url})
+            return None
 
-    if html.lstrip().startswith("%PDF-"):
         if diagnostics:
-            diagnostics.emit("content.skip", "HTML looked like PDF", {"url": url})
-        return None
+            diagnostics.emit(
+                "content.html_sample",
+                "Captured HTML sample",
+                sample_data(html, MAX_SAMPLE_CHARS),
+            )
+        lightpanda_md = html_to_markdown(html, source_url=url, config=config)
 
-    if diagnostics:
-        diagnostics.emit(
-            "content.html_sample",
-            "Captured HTML sample",
-            sample_data(html, MAX_SAMPLE_CHARS),
-        )
+    # If lightpanda gave us strong content, we're done.
+    if lightpanda_md is not None and not _extraction_looks_weak(lightpanda_md):
+        return lightpanda_md
 
-    return html_to_markdown(html, source_url=url, config=config)
+    # Otherwise try Jina Reader (opt-out via env).
+    if _jina_fallback_enabled():
+        if diagnostics:
+            diagnostics.emit(
+                "content.fallback",
+                "Trying Jina Reader fallback",
+                {
+                    "reason": "lightpanda_failed" if lightpanda_error else "weak_extraction",
+                    "lightpanda_md_len": len(lightpanda_md or ""),
+                },
+            )
+        try:
+            jina_md = await _fetch_via_jina(
+                url,
+                timeout_seconds=JINA_DEFAULT_TIMEOUT_SECONDS,
+                diagnostics=diagnostics,
+            )
+        except Exception as jina_exc:
+            if diagnostics:
+                diagnostics.emit(
+                    "jina.error",
+                    "Jina Reader fallback failed",
+                    {"error": type(jina_exc).__name__, "detail": str(jina_exc)[:300]},
+                )
+            jina_md = None
+
+        if _jina_response_is_useful(jina_md):
+            return _format_jina_markdown(
+                jina_md or "", source_url=url, max_chars=config.max_markdown_chars
+            )
+
+    # Neither path worked. Return the most informative thing we have.
+    if lightpanda_md is not None:
+        return lightpanda_md
+    detail = str(lightpanda_error or "unknown error").strip()
+    if len(detail) > 400:
+        detail = detail[:400].rstrip() + "…"
+    type_name = type(lightpanda_error).__name__ if lightpanda_error else "RuntimeError"
+    return f"_Failed to retrieve page content: {type_name}: {detail}_\n\nSource: {url}\n"
