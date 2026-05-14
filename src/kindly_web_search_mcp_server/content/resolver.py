@@ -25,6 +25,11 @@ from .arxiv import (
     fetch_arxiv_paper_markdown,
     parse_arxiv_url,
 )
+from .reddit import (
+    RedditError,
+    fetch_reddit_thread_markdown,
+    parse_reddit_url,
+)
 from ..utils.diagnostics import Diagnostics
 
 
@@ -48,14 +53,35 @@ async def resolve_page_content_markdown(
 ) -> str | None:
     """Resolve a URL to LLM-ready Markdown if supported.
 
-    Stage 1: StackExchange API (StackOverflow + stackexchange network).
-    Stage 2: GitHub Issue API (GitHub GraphQL).
-    Stage 3: Wikipedia API (MediaWiki Action API).
-    Stage 4: arXiv (Atom API + PDF → Markdown).
-    Stage 5: Universal HTML loader fallback (lightpanda headless browser).
+    Stage 1: Reddit JSON API (works around WAF blocks via KINDLY_REDDIT_PROXY_URL).
+    Stage 2: StackExchange API (StackOverflow + stackexchange network).
+    Stage 3: GitHub Issue / Discussion API (GitHub GraphQL).
+    Stage 4: Wikipedia API (MediaWiki Action API).
+    Stage 5: arXiv (Atom API + PDF → Markdown).
+    Stage 6: Universal HTML loader fallback (lightpanda headless browser).
     """
     if diagnostics:
         diagnostics.emit("resolver.start", "Resolving URL", {"url": url})
+
+    try:
+        parse_reddit_url(url)
+    except RedditError:
+        pass
+    else:
+        if diagnostics:
+            diagnostics.emit("resolver.route", "Matched Reddit URL", {"handler": "reddit"})
+        try:
+            return await fetch_reddit_thread_markdown(url)
+        except Exception as e:
+            if diagnostics:
+                diagnostics.emit(
+                    "resolver.error",
+                    "Reddit handler failed",
+                    {"handler": "reddit", "error": type(e).__name__},
+                )
+            # Reddit's HTML path triggers reCAPTCHA in lightpanda, so don't fall back —
+            # return a short Markdown error that tells the LLM what went wrong.
+            return f"_Failed to retrieve Reddit content: {type(e).__name__}: {e}_\n\nSource: {url}\n"
 
     try:
         # Validate we can parse as StackExchange first.
